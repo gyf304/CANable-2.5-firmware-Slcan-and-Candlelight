@@ -20,9 +20,12 @@
 #include "usb_class.h"
 #include "led.h"
 #include "can.h"
+#include "system.h"
 
 PCD_HandleTypeDef PCD_Handle;
-bool volatile     bSuspended = false;
+bool volatile     bSuspended       = false;
+bool volatile     bSuspendEvent    = false;
+bool volatile     bDisconnectEvent = false;
 
 USBD_StatusTypeDef ConvStatus(HAL_StatusTypeDef hal_status);
 
@@ -86,8 +89,8 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef* dummy)
 
 void HAL_PCD_SuspendCallback(PCD_HandleTypeDef* dummy)
 {
-  bSuspended = true;  
-  can_close_all();
+  bSuspended    = true;
+  bSuspendEvent = true;
   
   USBD_LL_Suspend();
   if (PCD_Handle.Init.low_power_enable)
@@ -114,6 +117,29 @@ bool HAL_PCD_Is_Suspended()
     return bSuspended;
 }
 
+bool HAL_PCD_Consume_Suspend_Event()
+{
+    system_disable_irq();
+    bool evt = bSuspendEvent;
+    bSuspendEvent = false;
+    system_enable_irq();
+    return evt;
+}
+
+bool HAL_PCD_Consume_Disconnect_Event()
+{
+    system_disable_irq();
+    bool evt = bDisconnectEvent;
+    bDisconnectEvent = false;
+    system_enable_irq();
+    return evt;
+}
+
+void HAL_PCD_Set_Disconnect_Event()
+{
+    bDisconnectEvent = true;
+}
+
 void HAL_PCD_ISOOUTIncompleteCallback(PCD_HandleTypeDef* dummy, uint8_t epnum)
 {
   USBD_LL_IsoOUTIncomplete(epnum);
@@ -131,6 +157,7 @@ void HAL_PCD_ConnectCallback(PCD_HandleTypeDef* dummy)
 
 void HAL_PCD_DisconnectCallback(PCD_HandleTypeDef* dummy)
 {
+  bDisconnectEvent = true;
   USBD_LL_DevDisconnected();
 }
 

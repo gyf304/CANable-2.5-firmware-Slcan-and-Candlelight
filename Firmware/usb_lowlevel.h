@@ -8,6 +8,9 @@
 #include "settings.h"
 
 bool HAL_PCD_Is_Suspended();
+bool HAL_PCD_Consume_Suspend_Event();
+bool HAL_PCD_Consume_Disconnect_Event();
+void HAL_PCD_Set_Disconnect_Event();
 bool USBD_LL_ConfigurePMA(uint8_t endpoint, bool doublebuf, uint32_t* pmaadress, uint32_t bufsize);
 
 #define USBD_DEBUG_LEVEL    0

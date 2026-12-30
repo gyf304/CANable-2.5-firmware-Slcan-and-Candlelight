@@ -535,7 +535,9 @@ static uint8_t USBD_CDC_DeInit(uint8_t cfgidx)
 
       // DeInit  physical Interface components
       USBD_InterfaceCallbacks.DeInit();
+      CDC_Handle.TxState = 0;
       Class_InitDone = false;
+      HAL_PCD_Set_Disconnect_Event();
   }
   return USBD_OK;
 }

@@ -452,8 +452,12 @@ uint8_t USB_IRQ_DeInit(uint8_t cfgidx)
         {
             USBD_LL_CloseEP(EndpointsIN [C]);
             USBD_LL_CloseEP(EndpointsOUT[C]);
+            buf_class* inst = buf_get_instance(C);
+            inst->TxBusy  = false;
+            inst->SendZLP = false;
         }
         Class_InitDone = false;
+        HAL_PCD_Set_Disconnect_Event();
     }
     return USBD_OK;
 }

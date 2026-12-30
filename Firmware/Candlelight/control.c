@@ -113,6 +113,19 @@ void control_init()
 #endif
 }
 
+void control_on_usb_disconnect()
+{
+    GLB_ProtoElmue = false;
+    for (int C=0; C<CHANNEL_COUNT; C++)
+    {
+        buf_class* usb_buf = buf_get_instance(C);
+        usb_buf->TxBusy  = false;
+        usb_buf->SendZLP = false;
+        buf_clear_fifos(C, false, true);
+        GLB_UserFlags[C] = USR_CandleDefault;
+    }
+}
+
 // A SETUP vendor request packet has been received (first stage).
 // For IN  data requests (to the host) send the response.
 // For OUT data requests (from the host) provide a buffer which will be filled and passed to control_vendor_OUT_data()

@@ -39,6 +39,12 @@ int main(void)
     uint8_t channel = 0;    
     while (true)
     {       
+        if (HAL_PCD_Consume_Suspend_Event() || HAL_PCD_Consume_Disconnect_Event())
+        {
+            control_on_usb_disconnect();
+            can_close_all();
+        }
+
         if (HAL_PCD_Is_Suspended()) // computer is in sleep mode (USB off)
         {
             led_power_down(); // only the power LED is on

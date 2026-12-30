@@ -111,6 +111,15 @@ void control_init()
     }
 }
 
+void control_on_usb_disconnect()
+{
+    for (int C=0; C<CHANNEL_COUNT; C++)
+    {
+        GLB_UserFlags[C] = USR_SlcanDefault;
+        CanMode      [C] = FDCAN_MODE_NORMAL;
+    }
+}
+
 // if overflow == true --> the host has sent a too long command --> send error response
 void control_parse_command(char* buf, int len, bool overflow)
 {   
