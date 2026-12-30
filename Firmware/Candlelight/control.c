@@ -11,6 +11,7 @@
 #include "error.h"
 #include "led.h"
 #include "dfu.h"
+#include "failsafe_profile.h"
 #include "control.h"
 #include "usb_ioreq.h"
 
@@ -122,7 +123,8 @@ void control_on_usb_disconnect()
         usb_buf->TxBusy  = false;
         usb_buf->SendZLP = false;
         buf_clear_fifos(C, false, true);
-        GLB_UserFlags[C] = USR_CandleDefault;
+        if (!can_is_in_failsafe(C))
+            GLB_UserFlags[C] = USR_CandleDefault;
     }
 }
 
@@ -434,6 +436,12 @@ bool control_setup_OUT_data()
 
             if (dev_Mode->flags & ELM_DevFlagProtocolElmue) GLB_ProtoElmue = true;
 
+            if (dev_Mode->mode == GS_ModeReset)
+            {
+                failsafe_restore_channel(channel);
+                break;
+            }
+
             // ----------------
 
             GLB_UserFlags[channel] = USR_CandleDefault; // reset channel flags to their default
@@ -472,11 +480,7 @@ bool control_setup_OUT_data()
                 ELM_LastError = can_open(channel, open_mode, true);
                 break;
             }
-            if (dev_Mode->mode == GS_ModeReset)
-            {
-                can_close(channel); // no error if already closed
-                break;
-            }
+
             break;
         }
         case GS_ReqIdentify:

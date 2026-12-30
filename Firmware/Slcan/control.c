@@ -11,6 +11,7 @@
 #include "error.h"
 #include "led.h"
 #include "dfu.h"
+#include "failsafe_profile.h"
 #include "control.h"
 
 // ATTENTION:
@@ -115,8 +116,9 @@ void control_on_usb_disconnect()
 {
     for (int C=0; C<CHANNEL_COUNT; C++)
     {
-        GLB_UserFlags[C] = USR_SlcanDefault;
-        CanMode      [C] = FDCAN_MODE_NORMAL;
+        if (!can_is_in_failsafe(C))
+            GLB_UserFlags[C] = USR_SlcanDefault;
+        CanMode[C] = FDCAN_MODE_NORMAL;
     }
 }
 
@@ -335,11 +337,12 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
         case 'C':
             if (len == 1)
             {
-                can_close(channel); // no error if already closed
+                failsafe_restore_channel(channel);
 
-                // reset the variables to their default
-                CanMode      [channel] = FDCAN_MODE_NORMAL;
-                GLB_UserFlags[channel] = USR_SlcanDefault;
+                // reset host-side variables to their default
+                CanMode[channel] = FDCAN_MODE_NORMAL;
+                if (!can_is_in_failsafe(channel))
+                    GLB_UserFlags[channel] = USR_SlcanDefault;
 
                 // Do not call buf_enqueue_cdc() here --> never send a response.
                 // This is the only command that behaves the same way as in the legacy firmware.

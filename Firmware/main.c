@@ -12,6 +12,7 @@
 #include "system.h"
 #include "utils.h"
 #include "buffer.h"
+#include "failsafe_profile.h"
 #include "usb_def.h"
 #include "usb_lowlevel.h"
 #include "usb_core.h"
@@ -34,7 +35,14 @@ int main(void)
     can_init();
     utils_init();
     control_init(); // AFTER utils_init()
-      
+
+    if (failsafe_apply_boot())
+    {
+        // Clear boot-error LEDs and skip the blocking 1.2s power-on blink so failsafe bridging starts immediately
+        led_power_down();
+        blink_leds = false;
+    }
+
     // This loop runs eternally approx 100 times in one millisecond (on STM32G431)
     uint8_t channel = 0;    
     while (true)
@@ -42,19 +50,23 @@ int main(void)
         if (HAL_PCD_Consume_Suspend_Event() || HAL_PCD_Consume_Disconnect_Event())
         {
             control_on_usb_disconnect();
-            can_close_all();
+            failsafe_apply_suspend();
         }
 
         if (HAL_PCD_Is_Suspended()) // computer is in sleep mode (USB off)
         {
-            led_power_down(); // only the power LED is on
             usb_suspend = true;
-            continue;
+            if (!can_is_any_open())
+            {
+                led_power_down(); // only the power LED is on
+                continue;
+            }
         }
         else if (usb_suspend)
         {
             usb_suspend = false;            
-            blink_leds  = true;
+            if (!can_is_any_open())
+                blink_leds = true;
         }
 
         // blink LED's after power-on and after wake-up from sleep mode
