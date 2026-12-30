@@ -15,6 +15,14 @@
 // 2 bytes are subtracted from the flash page size for the unit16_t length stored before the flash data.
 #define MAX_FLASH_DATA_LEN   MIN(2000, FLASH_PAGE_SIZE - 2)
 
+#ifndef USER_FLASH_PAGES
+    #define USER_FLASH_PAGES     16
+#endif
+
+#ifndef RESERVED_FLASH_PAGES
+    #define RESERVED_FLASH_PAGES 2
+#endif
+
 typedef enum 
 {
     OPT_BOR_Level4    = 1, // Set BoR Level4 (2.8 Volt)
@@ -44,6 +52,8 @@ eMcuSerie     system_get_mcu_serie();
 uint32_t      system_get_timestamp();
 uint32_t      system_get_flash_addr(uint32_t segment);
 eFeedback     system_write_flash(uint32_t segment, uint8_t* buffer, uint16_t data_len);
+uint32_t      system_get_reserved_flash_addr(uint32_t index);
+eFeedback     system_write_reserved_flash(uint32_t index, uint8_t* buffer, uint16_t data_len);
 eFeedback     system_set_pin_status(ePinID e_Pin, ePinOperation e_Operation);
 eFeedback     system_get_pin_status(ePinID e_Pin, ePinStatus* e_Status);
 
