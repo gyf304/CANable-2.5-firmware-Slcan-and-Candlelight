@@ -42,14 +42,18 @@ typedef enum // transferred as 8 bit
     ELM_ReqSetBusLoadReport,   // uint8_t: enable busload report in percent to be sent in a user defined interval
     ELM_ReqSetPinStatus,       // kPinStatus: set, reset, enable, disable,... processor pins
     ELM_ReqGetPinStatus,       // Receive: SETUP.wValue = ePinID, Send: ePinStatus in 2 data bytes
-    ELM_ReqReadFlash,          // Read  user data from a segment in flash memory
-    ELM_ReqWriteFlash,         // Write user data to   a segment in flash memory
+    ELM_ReqReadFlash,          // Read  flash page (wValue: 0..USER_FLASH_PAGES-1, or ELM_FLASH_RESERVED_FLAG | idx)
+    ELM_ReqWriteFlash,         // Write flash page (wValue: 0..USER_FLASH_PAGES-1, or ELM_FLASH_RESERVED_FLAG | idx; wLength=0 erases)
     // Commands 28, 29, 30, 31 reserved
     ELM_ReqLAST          = 31, // Stupidly Marc Kleine Budde reserved only 4 ELM commands to be added in the future!
     
     // ----------- MKB commands added by Marc Kleine Budde -----------
     MKB_ReqRecoverBusOff = 32, // Recover from Bus Off state manually by SETUP command
 } eUsbRequest;
+
+// wValue flag for ELM_ReqReadFlash / ELM_ReqWriteFlash to access reserved firmware flash pages
+#define ELM_FLASH_RESERVED_FLAG   0x8000u
+#define ELM_FLASH_FAILSAFE_SEG    (ELM_FLASH_RESERVED_FLAG | 0u)
 
 // These flags are used to enable/disable a mode with GS_ReqSetDeviceMode 
 // and the same flags are returned as capability with commands GS_ReqGetCapabilities and GS_ReqGetCapabilitiesFD

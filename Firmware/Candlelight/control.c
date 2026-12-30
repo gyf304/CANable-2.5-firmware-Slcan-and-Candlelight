@@ -114,6 +114,15 @@ void control_init()
 #endif
 }
 
+static eFeedback control_write_flash(uint16_t wValue, uint8_t* buf, uint16_t len)
+{
+    if (wValue == ELM_FLASH_FAILSAFE_SEG)
+        return failsafe_set_profile_raw(buf, len);
+    if (wValue & ELM_FLASH_RESERVED_FLAG)
+        return system_write_reserved_flash(wValue & ~ELM_FLASH_RESERVED_FLAG, buf, len);
+    return system_write_flash(wValue, buf, len);
+}
+
 void control_on_usb_disconnect()
 {
     GLB_ProtoElmue = false;
@@ -165,13 +174,16 @@ bool control_setup_request(USBD_SetupReqTypedef *req)
             pin_id = req->wValue;
             break;
 
-        // req->wValue is the flash segment
+        // req->wValue is the flash segment (bit 15 selects reserved firmware flash pages)
         case ELM_ReqReadFlash:
         case ELM_ReqWriteFlash:
-            flash_addr = system_get_flash_addr(req->wValue);
+            if (req->wValue & ELM_FLASH_RESERVED_FLAG)
+                flash_addr = system_get_reserved_flash_addr(req->wValue & ~ELM_FLASH_RESERVED_FLAG);
+            else
+                flash_addr = system_get_flash_addr(req->wValue);
             if (flash_addr == 0) // invalid segment
             {
-                ELM_LastError = FBK_ParamOutOfRange; // segment is occupied by firmware
+                ELM_LastError = FBK_ParamOutOfRange; // out of range or occupied by firmware
                 return false; // stall endpoint 0
             }
             break;
@@ -242,6 +254,15 @@ bool control_setup_request(USBD_SetupReqTypedef *req)
                 {
                     ELM_LastError = FBK_ParamOutOfRange;
                     return false; // stall endpoint 0
+                }
+                if (req->wLength == 0)
+                {
+                    // Zero-length OUT transfer has no data stage: erase immediately and send STATUS IN ZLP
+                    ELM_LastError = control_write_flash(req->wValue, ep0_buf, 0);
+                    if (ELM_LastError != FBK_Success)
+                        return false; // stall endpoint 0
+                    USBD_CtlSendStatus();
+                    return true;
                 }
                 min_len = req->wLength;
                 break;
@@ -346,12 +367,25 @@ bool control_setup_request(USBD_SetupReqTypedef *req)
                 break;
             }
             case ELM_ReqReadFlash:
-                // The first 2 bytes of the flash segment contain the length of the data
-                src = (void*)(flash_addr + 2);
-                len = ((uint16_t*)flash_addr)[0];
+                if (req->wValue == ELM_FLASH_FAILSAFE_SEG)
+                {
+                    const uint8_t* prof_ptr = NULL;
+                    uint16_t       prof_len = 0;
+                    ELM_LastError = failsafe_get_profile_raw(&prof_ptr, &prof_len);
+                    if (ELM_LastError != FBK_Success)
+                        return false;
+                    src = (void*)prof_ptr;
+                    len = prof_len;
+                }
+                else
+                {
+                    // The first 2 bytes of the flash segment contain the length of the data
+                    src = (void*)(flash_addr + 2);
+                    len = ((uint16_t*)flash_addr)[0];
 
-                if (len == 0xFFFF) len = 0; // the segment is empty
-                len = MIN(len, MAX_FLASH_DATA_LEN);
+                    if (len == 0xFFFF) len = 0; // the segment is empty
+                    len = MIN(len, MAX_FLASH_DATA_LEN);
+                }
                 break;
             default:
                 ELM_LastError = FBK_InvalidCommand;
@@ -546,7 +580,7 @@ bool control_setup_OUT_data()
         }
         case ELM_ReqWriteFlash:
         {
-            ELM_LastError = system_write_flash(last_setup.wValue, ep0_buf, last_setup.wLength);
+            ELM_LastError = control_write_flash(last_setup.wValue, ep0_buf, last_setup.wLength);
             break;
         }
     }
