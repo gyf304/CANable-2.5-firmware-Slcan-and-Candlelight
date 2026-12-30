@@ -148,6 +148,30 @@ void can_detach_all_hosts()
     }
 }
 
+// Check if an already-open FDCAN instance matches the requested hardware config for hitless handover
+static bool can_hw_config_matches(can_class* inst, uint32_t mode, FunctionalState auto_retx, uint32_t frame_format, bool use_fd)
+{
+    FDCAN_InitTypeDef* init = &inst->handle.Init;
+    if (!inst->is_open || inst->recover_state != Rec_Off || inst->cur_status.BusOff)
+        return false;
+    if (init->Mode != mode || init->AutoRetransmission != auto_retx || init->FrameFormat != frame_format)
+        return false;
+    if (init->NominalPrescaler     != inst->bitrate_nominal.Brp  ||
+        init->NominalTimeSeg1      != inst->bitrate_nominal.Seg1 ||
+        init->NominalTimeSeg2      != inst->bitrate_nominal.Seg2 ||
+        init->NominalSyncJumpWidth != inst->bitrate_nominal.Sjw)
+        return false;
+    if (use_fd && (init->DataPrescaler     != inst->bitrate_data.Brp  ||
+                   init->DataTimeSeg1      != inst->bitrate_data.Seg1 ||
+                   init->DataTimeSeg2      != inst->bitrate_data.Seg2 ||
+                   init->DataSyncJumpWidth != inst->bitrate_data.Sjw))
+        return false;
+    if (init->StdFiltersNbr != 0 || init->ExtFiltersNbr != 0 ||
+        inst->std_filter_count != 0 || inst->ext_filter_count != 0)
+        return false;
+    return true;
+}
+
 // Start the FDCAN instance
 // mode = FDCAN_MODE_NORMAL, FDCAN_MODE_BUS_MONITORING, FDCAN_MODE_INTERNAL_LOOPBACK, FDCAN_MODE_EXTERNAL_LOOPBACK
 // attach_host = true for USB host open, false for autonomous failsafe open
@@ -161,6 +185,40 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
     // Nominal baudrate is mandatory
     if (inst->bitrate_nominal.Brp == 0)
         return FBK_BaudrateNotSet;
+
+    bool            use_fd       = inst->bitrate_data.Brp > 0;
+    bool            use_brs      = use_fd && (can_calc_baud(&inst->bitrate_data) > can_calc_baud(&inst->bitrate_nominal));
+    uint32_t        frame_format = use_fd ? (use_brs ? FDCAN_FRAME_FD_BRS : FDCAN_FRAME_FD_NO_BRS) : FDCAN_FRAME_CLASSIC;
+    FunctionalState auto_retx    = (GLB_UserFlags[channel] & USR_Retransmit) ? ENABLE : DISABLE;
+
+    // Seamless handover if FDCAN is already open with identical hardware config (zero off-bus time)
+    if (can_hw_config_matches(inst, mode, auto_retx, frame_format, use_fd))
+    {
+        buf_clear_fifos(channel, false, true);
+        inst->bitrate_printed_once = false;
+        inst->delay_printed_once   = false;
+        inst->bit_count_total      = 0;
+        inst->busload_counter      = 0;
+        inst->old_busload_pct      = 0;
+
+        for (int C=0; C<CHANNEL_COUNT; C++)
+        {
+            led_blink_identify(C, false);
+        }
+
+        inst->host_attached = attach_host;
+        inst->in_failsafe   = !attach_host;
+        if (!attach_host)
+        {
+            // Leave host-facing config clean so USB sees the channel as closed until opened by host
+            inst->bitrate_nominal.Brp = 0;
+            inst->bitrate_data   .Brp = 0;
+            inst->std_filter_count    = 0;
+            inst->ext_filter_count    = 0;
+            inst->busload_interval    = 0;
+        }
+        return FBK_Success;
+    }
 
     // Reinitialize if the bus is already open autonomously (preserving staged bitrates, host filters, and bridge filters)
     if (inst->is_open)
@@ -204,7 +262,7 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
     FDCAN_InitTypeDef* init = &inst->handle.Init;
     init->ClockDivider          = FDCAN_CLOCK_DIV1;
     init->Mode                  = mode;
-    init->AutoRetransmission    = (GLB_UserFlags[channel] & USR_Retransmit) ? ENABLE : DISABLE;
+    init->AutoRetransmission    = auto_retx;
     init->TransmitPause         = DISABLE;
     init->ProtocolException     = ENABLE;
     init->TxFifoQueueMode       = FDCAN_TX_FIFO_OPERATION;
@@ -212,7 +270,6 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
     init->ExtFiltersNbr         = inst->ext_filter_count;
 
     // set nominal bitrate
-    init->FrameFormat           = FDCAN_FRAME_CLASSIC;
     init->NominalPrescaler      = inst->bitrate_nominal.Brp;
     init->NominalTimeSeg1       = inst->bitrate_nominal.Seg1;
     init->NominalTimeSeg2       = inst->bitrate_nominal.Seg2;
@@ -226,11 +283,9 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
     // The samplepoint for high data rates is critical.
     // 8 M baud does not work with 75%, but it works with 50%.
     // But strangely 10 M baud works with 50% and with 75%.
-    bool use_fd  = inst->bitrate_data.Brp > 0;
-    bool use_brs = use_fd && (can_calc_baud(&inst->bitrate_data) > can_calc_baud(&inst->bitrate_nominal));
+    init->FrameFormat           = frame_format;
     if (use_fd)
     {
-        init->FrameFormat       = use_brs ? FDCAN_FRAME_FD_BRS : FDCAN_FRAME_FD_NO_BRS;
         init->DataPrescaler     = inst->bitrate_data.Brp;
         init->DataTimeSeg1      = inst->bitrate_data.Seg1;
         init->DataTimeSeg2      = inst->bitrate_data.Seg2;
