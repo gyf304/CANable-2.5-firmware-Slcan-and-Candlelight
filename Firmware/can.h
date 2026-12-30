@@ -81,6 +81,8 @@ typedef struct
     can_bitrate_cfg             bitrate_data;
 
     bool is_open;
+    bool host_attached;
+    bool in_failsafe;
     bool termination_on; 
     bool bitrate_printed_once;
     bool delay_printed_once;
@@ -117,21 +119,29 @@ static inline uint32_t can_calc_sample(can_bitrate_cfg* bitrate)
 }
 
 void can_init();
-eFeedback  can_open(uint8_t channel, uint32_t mode);
+eFeedback  can_open(uint8_t channel, uint32_t mode, bool attach_host);
+void       can_detach_host(uint8_t channel);
+void       can_detach_all_hosts();
 void       can_close_all();
 void       can_close(uint8_t channel);
 void       can_process(uint8_t channel, uint32_t tick_now);
 void       can_timer_100ms();
 void       can_send_packet(uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data);
+eFeedback  can_validate_bit_timing(bool set_data, uint32_t BRP, uint32_t Seg1, uint32_t Seg2, uint32_t Sjw);
 eFeedback  can_set_bit_timing(uint8_t channel, bool set_data, uint32_t BRP, uint32_t Seg1, uint32_t Seg2, uint32_t Sjw);
 eFeedback  can_enable_busload(uint8_t channel, uint32_t interval);
 bool       can_set_termination(uint8_t channel, bool enable);
 bool       can_get_termination(uint8_t channel, bool* enabled);
 bool       can_is_any_open();
 bool       can_is_open(uint8_t channel);
+bool       can_is_host_attached(uint8_t channel);
+bool       can_is_any_host_attached();
+bool       can_is_in_failsafe(uint8_t channel);
+void       can_mark_failsafe(uint8_t channel, bool active);
 bool       can_is_passive(uint8_t channel);
 bool       can_using_FD(uint8_t channel);
 bool       can_using_BRS(uint8_t channel);
+bool       can_has_data_bitrate(uint8_t channel);
 bool       can_is_tx_fifo_free(uint8_t channel);
 eFeedback  can_is_tx_allowed(uint8_t channel);
 eFeedback  can_add_host_filter(uint8_t channel, bool extended, uint32_t filter, uint32_t mask);

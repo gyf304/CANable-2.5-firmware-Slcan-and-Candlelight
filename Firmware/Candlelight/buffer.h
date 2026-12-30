@@ -37,10 +37,11 @@ typedef struct
 } kFifo;
 
 // sent to CAN bus
-typedef struct // size = 100 byte
+typedef struct // size = 104 byte
 {
     FDCAN_TxHeaderTypeDef header;   // size = 36 byte
     uint8_t               data[64]; // size = 64 byte
+    bool                  from_host;
 } kCanFrameObject;
 
 // one struct for each channel
@@ -83,7 +84,7 @@ void buf_clear_fifos(uint8_t channel, bool clear_can, bool clear_host);
 void buf_drop_can_packets  (uint8_t channel);
 bool buf_store_error(uint8_t channel);
 void buf_store_can_frame_blob(uint8_t channel, uint8_t* can_frame);
-bool buf_store_tx_packet   (uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data);
+bool buf_store_tx_packet   (uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data, bool from_host);
 void buf_store_rx_packet   (uint8_t channel, FDCAN_RxHeaderTypeDef* rx_header, uint8_t* rx_data);
 void buf_store_tx_echo     (uint8_t channel, FDCAN_TxEventFifoTypeDef* tx_event);
 bool buf_store_host_data   (uint8_t channel, void* data, int size);

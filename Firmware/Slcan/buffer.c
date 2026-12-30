@@ -181,8 +181,9 @@ bool buf_enqueue_cdc(uint8_t channel, char* buf, uint16_t len)
 // ================================= To CAN ======================================
 
 // Enqueue a Tx packet to be sent to CAN bus
-eFeedback buf_store_tx_packet(uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data)
+eFeedback buf_store_tx_packet(uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data, bool from_host)
 {
+    UNUSED(from_host);
     eFeedback e_Feedback = can_is_tx_allowed(channel);
     if (e_Feedback != FBK_Success)
         return e_Feedback; // not open, silent mode, bus OFF

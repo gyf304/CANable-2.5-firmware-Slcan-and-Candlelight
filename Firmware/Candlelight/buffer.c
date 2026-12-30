@@ -78,7 +78,7 @@ void buf_drop_can_packets(uint8_t channel)
     kCanFrameObject k_CanFrame;
     while (FifoRead(&can_buf->can_fifo, &k_CanFrame, sizeof(k_CanFrame)))
     {
-        if (!GLB_ProtoElmue)
+        if (!GLB_ProtoElmue && can_is_host_attached(channel) && k_CanFrame.from_host)
             buf_send_fake_echo(channel, &k_CanFrame.header, k_CanFrame.data);
     }
 }
@@ -191,7 +191,7 @@ void buf_process_can(uint8_t channel, buf_class* can_buf)
         // This is when HAL_FDCAN_GetTxEvent() received the Tx event.
         // Here is nothing to be sent now because the packet is in the Tx FIFO and may wait there eternally until an ACK is received.
     }
-    else // legacy --> send fake echo
+    else if (can_is_host_attached(channel) && k_CanFrame.from_host) // legacy --> send fake echo
     {
         // The legacy Candlelight firmware sends a fake echo packet to the host after the packet was stored in the Tx FIFO.
         // An exactly identical packet with a new timestamp is immediately sent back to the host.
@@ -317,6 +317,9 @@ bool buf_store_can_frame(uint8_t channel, uint8_t* can_frame)
         can_dlc    = tx_frame->can_dlc;
     }
 
+    if (!can_is_host_attached(channel))
+        return false;
+
     if (can_dlc < 0 || can_dlc > 15)
     {
         error_assert(channel, APP_CanTxFail, true); // both LED ON
@@ -364,7 +367,7 @@ bool buf_store_can_frame(uint8_t channel, uint8_t* can_frame)
             tx_header.BitRateSwitch = FDCAN_BRS_ON;
     }
 
-    if (error || !buf_store_tx_packet(channel, &tx_header, frame_data))
+    if (error || !buf_store_tx_packet(channel, &tx_header, frame_data, true))
     {
         // here the can_fifo is full or the host has sent a corrupt packet
         if (!GLB_ProtoElmue)
@@ -376,13 +379,14 @@ bool buf_store_can_frame(uint8_t channel, uint8_t* can_frame)
 }
 
 // Enqueue a packet for CAN bus. Store in can_fifo.
-bool buf_store_tx_packet(uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data)
+bool buf_store_tx_packet(uint8_t channel, FDCAN_TxHeaderTypeDef* tx_header, uint8_t* tx_data, bool from_host)
 {
     buf_class* can_buf = &buf_inst[channel];
 
     kCanFrameObject k_CanFrame;
     memcpy(&k_CanFrame.header, tx_header, sizeof(k_CanFrame.header));
     memcpy(&k_CanFrame.data,   tx_data,   sizeof(k_CanFrame.data));
+    k_CanFrame.from_host = from_host;
     
     bool overflow;
     bool success = FifoWrite(&can_buf->can_fifo, &k_CanFrame, sizeof(k_CanFrame), &overflow);

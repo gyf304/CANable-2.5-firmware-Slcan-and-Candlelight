@@ -313,7 +313,7 @@ eFeedback system_set_option_bytes(eOptionBytes e_Option)
         return FBK_UnsupportedFeature;
 #endif
 
-    if (can_is_any_open())
+    if (can_is_any_host_attached())
         return FBK_AdapterMustBeClosed;
 
     // IMPORTANT:

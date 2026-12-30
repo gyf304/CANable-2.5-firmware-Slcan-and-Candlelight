@@ -43,8 +43,12 @@ bool error_is_report_due(uint8_t channel, uint32_t tick_now)
 {   
     err_class* inst = &err_inst[channel];
     
+    if (!can_is_open(channel))
+        return false;
+
     // user has turned off error reporting (not recommended!)
-    if ((GLB_UserFlags[channel] & USR_ErrorReport) == 0 || !can_is_open(channel))
+    // When !host_attached (autonomous failsafe), still refresh bus_status and clear transient app_flags on timer.
+    if (can_is_host_attached(channel) && (GLB_UserFlags[channel] & USR_ErrorReport) == 0)
         return false; 
     
     // ----------------

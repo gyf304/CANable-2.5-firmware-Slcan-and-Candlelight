@@ -191,7 +191,7 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
             if (len != 2)
                 return FBK_InvalidParameter;
 
-            if (can_is_open(channel))
+            if (can_is_host_attached(channel))
                 return FBK_AdapterMustBeClosed;
 
             switch (buf[1])
@@ -215,11 +215,11 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
                 switch (buf[i])
                 {
                     case 'A':  // "MA"  Enable Auto re-transmit (same as legacy "A1")
-                        if (can_is_open(channel)) return FBK_AdapterMustBeClosed;
+                        if (can_is_host_attached(channel)) return FBK_AdapterMustBeClosed;
                         GLB_UserFlags[channel] |= USR_Retransmit;
                         break;
                     case 'a':  // "Ma"  Disable Auto re-transmit
-                        if (can_is_open(channel)) return FBK_AdapterMustBeClosed;
+                        if (can_is_host_attached(channel)) return FBK_AdapterMustBeClosed;
                         GLB_UserFlags[channel] &= ~USR_Retransmit;
                         break;
                     case 'B':  // "MB"  Enable automatic Bus Off recovery
@@ -242,7 +242,7 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
                     case 'i': led_blink_identify(channel, false);         break; // "Mi"  stop blinking
                     case '0':                                                    // "M0"  Use normal mode for Open (legacy command)
                     case '1':                                                    // "M1"  Use silent (bus monitoring) mode for Open (legacy command)
-                        if (can_is_open(channel))
+                        if (can_is_host_attached(channel))
                             return FBK_AdapterMustBeClosed;
                         CanMode[channel] = (buf[i] == '1') ? FDCAN_MODE_BUS_MONITORING : FDCAN_MODE_NORMAL;
                         break;
@@ -317,7 +317,7 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
                 }
             #endif
 
-            return can_open(channel, CanMode[channel]); // returns error if already open
+            return can_open(channel, CanMode[channel], true); // returns error if already open by host
         }
         // Close adapter and reset variables (no error if already closed)
         // ATTENTION: This command does not send feedback although it is enabled!
@@ -542,6 +542,9 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
 
     // Sending a message with FDF flag requires a data baudrate to be set.
     // It is allowed that the data baudrate is the same as the nominal baudrate to send messages up to 64 bytes without BRS.
+    if (!can_is_host_attached(channel))
+        return FBK_AdapterMustBeOpen;
+
     if (tx_header.FDFormat == FDCAN_FD_CAN && !can_using_FD(channel))
         return FBK_BaudrateNotSet;
 
@@ -601,7 +604,7 @@ eFeedback control_parse_str(uint8_t channel, char buf[], int len)
     if (parse_loc != len)
         return FBK_InvalidParameter;
 
-    return buf_store_tx_packet(channel, &tx_header, tx_data);
+    return buf_store_tx_packet(channel, &tx_header, tx_data, true);
 }
 
 // ================================================================================================================
@@ -879,8 +882,11 @@ void control_report_errors(uint8_t channel, uint32_t tick_now)
                                             (uint8_t)state->tx_err_count,
                                             (uint8_t)state->rx_err_count);
 
-    if (!buf_enqueue_cdc(channel, tempbuf, 10))
-        return; // Buffer full --> do not yet clear errors!
+    if (can_is_host_attached(channel))
+    {
+        if (!buf_enqueue_cdc(channel, tempbuf, 10))
+            return; // Buffer full --> do not yet clear errors!
+    }
     
     error_clear(channel);
 }
@@ -898,7 +904,7 @@ void control_report_busload(uint8_t channel, uint8_t busload_percent)
 // You will see this message in the Trace pane of HUD ECU Hacker if USR_DebugReport is enabled.
 void control_send_debug_mesg(uint8_t channel, const char* message)
 {
-    if ((GLB_UserFlags[channel] & USR_DebugReport) == 0)
+    if (!can_is_host_attached(channel) || (GLB_UserFlags[channel] & USR_DebugReport) == 0)
         return;
 
     int len = strlen(message);

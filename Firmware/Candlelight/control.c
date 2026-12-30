@@ -396,14 +396,14 @@ bool control_setup_OUT_data()
             }
             if (dev_Mode->mode == GS_ModeStart)
             {
-                if (can_is_open(channel))
+                if (can_is_host_attached(channel))
                 {
                     ELM_LastError = FBK_AdapterMustBeClosed;
                     break;
                 }
                 // The flag GS_DevFlagCAN_FD is superfluous for this command.
                 // CAN FD is enabled automatically as soon as a data bitrate has been set with GS_ReqSetBitTimingFD.
-                if ((dev_Mode->flags & GS_DevFlagCAN_FD) > 0 && !can_using_FD(channel))
+                if ((dev_Mode->flags & GS_DevFlagCAN_FD) > 0 && !can_has_data_bitrate(channel))
                 {
                     ELM_LastError = FBK_BaudrateNotSet; // CAN FD data bitrate not set --> CAN FD not possible
                     break; // --> stall endpoint 0
@@ -416,7 +416,7 @@ bool control_setup_OUT_data()
             // It is impossible to use the ElmüSoft protocol on one channel and legacy protocol on another channel
             // because the bytes received as USB IN data from the host must be interpreted totally different.
             // See comment for variable GLB_ProtoElmue in buffer.c
-            if (!can_is_any_open())
+            if (!can_is_any_host_attached())
                 GLB_ProtoElmue = false;
 
             if (dev_Mode->flags & ELM_DevFlagProtocolElmue) GLB_ProtoElmue = true;
@@ -456,7 +456,7 @@ bool control_setup_OUT_data()
                     if ((dev_Mode->flags & GS_DevFlagLoopback) > 0)
                         open_mode = FDCAN_MODE_EXTERNAL_LOOPBACK; // Send packets to CAN bus and Loopback Tx -> Rx
                 }
-                ELM_LastError = can_open(channel, open_mode);
+                ELM_LastError = can_open(channel, open_mode, true);
                 break;
             }
             if (dev_Mode->mode == GS_ModeReset)
@@ -546,8 +546,11 @@ void control_report_errors(uint8_t channel, uint32_t tick_now)
     if (!error_is_report_due(channel, tick_now))
         return;
 
-    if (!buf_store_error(channel))
-        return; // USB IN buffer full --> do not yet clear errors!
+    if (can_is_host_attached(channel))
+    {
+        if (!buf_store_error(channel))
+            return; // USB IN buffer full --> do not yet clear errors!
+    }
     
     error_clear(channel);
 }
@@ -572,7 +575,7 @@ void control_report_busload(uint8_t channel, uint8_t busload_percent)
 void control_send_debug_mesg(uint8_t channel, const char* message)
 {
     // USR_DebugReport is only set if GLB_ProtoElmue == true
-    if ((GLB_UserFlags[channel] & USR_DebugReport) == 0)
+    if (!can_is_host_attached(channel) || (GLB_UserFlags[channel] & USR_DebugReport) == 0)
         return;
 
     int len = strlen(message);

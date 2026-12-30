@@ -73,6 +73,6 @@ void      buf_clear_fifos(uint8_t channel, bool clear_can, bool clear_host);
 void      buf_cdc_rx_next();
 void      buf_drop_can_packets(uint8_t channel);
 void      buf_store_tx_echo  (uint8_t channel, FDCAN_TxEventFifoTypeDef* tx_event);
-eFeedback buf_store_tx_packet(uint8_t channel, FDCAN_TxHeaderTypeDef*    tx_header, uint8_t* tx_data);
+eFeedback buf_store_tx_packet(uint8_t channel, FDCAN_TxHeaderTypeDef*    tx_header, uint8_t* tx_data, bool from_host);
 void      buf_store_rx_packet(uint8_t channel, FDCAN_RxHeaderTypeDef*    rx_header, uint8_t* rx_data);
 

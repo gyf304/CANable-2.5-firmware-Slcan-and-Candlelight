@@ -116,6 +116,8 @@ void can_reset(uint8_t channel)
     inst->ext_filter_count    = 0;
     inst->busload_interval    = 0;
     inst->is_open             = false;
+    inst->host_attached       = false;
+    inst->in_failsafe         = false;
 
     // clear all bridge filters
     can_set_bridge_filter(channel, 0, 0xFF, false, false, false, 0, 0);
@@ -124,18 +126,49 @@ void can_reset(uint8_t channel)
     buf_clear_fifos(channel, true, true);
 }
 
-// Start the FDCAN instance
-// mode = FDCAN_MODE_NORMAL, FDCAN_MODE_BUS_MONITORING, FDCAN_MODE_INTERNAL_LOOPBACK, FDCAN_MODE_EXTERNAL_LOOPBACK
-// ATTENTION: Set all GLB_UserFlags before opening
-eFeedback can_open(uint8_t channel, uint32_t mode)
+// Detach the USB host from a channel without stopping the CAN peripheral.
+// Clears host-side staged configuration and USB IN FIFO so the next host open starts clean.
+void can_detach_host(uint8_t channel)
 {
     can_class* inst = &can_inst[channel];
-    if (inst->is_open)
-        return FBK_AdapterMustBeClosed; // already open
+    inst->host_attached       = false;
+    inst->bitrate_nominal.Brp = 0;
+    inst->bitrate_data   .Brp = 0;
+    inst->std_filter_count    = 0;
+    inst->ext_filter_count    = 0;
+    inst->busload_interval    = 0;
+    buf_clear_fifos(channel, false, true);
+}
+
+void can_detach_all_hosts()
+{
+    for (int C=0; C<CHANNEL_COUNT; C++)
+    {
+        can_detach_host(C);
+    }
+}
+
+// Start the FDCAN instance
+// mode = FDCAN_MODE_NORMAL, FDCAN_MODE_BUS_MONITORING, FDCAN_MODE_INTERNAL_LOOPBACK, FDCAN_MODE_EXTERNAL_LOOPBACK
+// attach_host = true for USB host open, false for autonomous failsafe open
+// ATTENTION: Set all GLB_UserFlags before opening
+eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
+{
+    can_class* inst = &can_inst[channel];
+    if (inst->host_attached)
+        return FBK_AdapterMustBeClosed; // already open by USB host
 
     // Nominal baudrate is mandatory
     if (inst->bitrate_nominal.Brp == 0)
         return FBK_BaudrateNotSet;
+
+    // Reinitialize if the bus is already open autonomously (preserving staged bitrates, host filters, and bridge filters)
+    if (inst->is_open)
+    {
+        HAL_FDCAN_Stop  (&inst->handle);
+        HAL_FDCAN_DeInit(&inst->handle);
+        inst->is_open = false;
+    }
 
     // ------------------- Reset ------------------------
 
@@ -193,9 +226,11 @@ eFeedback can_open(uint8_t channel, uint32_t mode)
     // The samplepoint for high data rates is critical.
     // 8 M baud does not work with 75%, but it works with 50%.
     // But strangely 10 M baud works with 50% and with 75%.
-    if (can_using_FD(channel))
+    bool use_fd  = inst->bitrate_data.Brp > 0;
+    bool use_brs = use_fd && (can_calc_baud(&inst->bitrate_data) > can_calc_baud(&inst->bitrate_nominal));
+    if (use_fd)
     {
-        init->FrameFormat       = can_using_BRS(channel) ? FDCAN_FRAME_FD_BRS : FDCAN_FRAME_FD_NO_BRS;
+        init->FrameFormat       = use_brs ? FDCAN_FRAME_FD_BRS : FDCAN_FRAME_FD_NO_BRS;
         init->DataPrescaler     = inst->bitrate_data.Brp;
         init->DataTimeSeg1      = inst->bitrate_data.Seg1;
         init->DataTimeSeg2      = inst->bitrate_data.Seg2;
@@ -224,7 +259,7 @@ eFeedback can_open(uint8_t channel, uint32_t mode)
     HAL_FDCAN_DisableTxDelayCompensation(&inst->handle);
 
     inst->tdc_offset = 0;
-    if (can_using_FD(channel))
+    if (use_fd)
     {
         // The Transceiver Delay Compensation (TDC) compensates for the delay between the CAN Tx pin and the CAN Rx pin of the processor.
         // The processor measures the delay of the transceiver chip while a CAN FD packet with BRS is sent to CAN bus.
@@ -281,7 +316,19 @@ eFeedback can_open(uint8_t channel, uint32_t mode)
     // sets inst->handle.State == HAL_FDCAN_STATE_BUSY
     if (HAL_FDCAN_Start(&inst->handle) != HAL_OK) return FBK_ErrorFromHAL; // error detail in inst->handle.ErrorCode
 
-    inst->is_open = true;
+    inst->is_open       = true;
+    inst->host_attached = attach_host;
+    inst->in_failsafe   = !attach_host;
+
+    if (!attach_host)
+    {
+        // Leave host-facing config clean so USB sees the channel as closed until opened by host
+        inst->bitrate_nominal.Brp = 0;
+        inst->bitrate_data   .Brp = 0;
+        inst->std_filter_count    = 0;
+        inst->ext_filter_count    = 0;
+        inst->busload_interval    = 0;
+    }
     return FBK_Success;
 }
 
@@ -364,7 +411,7 @@ void can_process(uint8_t channel, uint32_t tick_now)
         // "In DAR mode (Disable Auto Retransmission) all transmissions are automatically canceled after
         // they have been started on the CAN bus." (see "STM32G4 Series - Chapter FDCAN.pdf" in subfolder "Documentation")
         // A marker of zero must not send an echo to the host! (forwarded bridge packets)
-        if ((GLB_UserFlags[channel] & USR_TxEcho) && tx_event.MessageMarker > 0)
+        if (inst->host_attached && (GLB_UserFlags[channel] & USR_TxEcho) && tx_event.MessageMarker > 0)
         {
             // By purpose I do NOT use tx_event.TxTimestamp from the processor here.
             // The processor provides only a 16 bit timestamp and the upper 16 bit must be created in HAL_FDCAN_TimestampWraparoundCallback()
@@ -401,8 +448,11 @@ void can_process(uint8_t channel, uint32_t tick_now)
         // The processor provides only a 16 bit timestamp and the upper 16 bit must be created in HAL_FDCAN_TimestampWraparoundCallback()
         // to get a 32 bit timestamp. This code has been removed in version 14.Sep.2026 because it did NOT work correctly.
         // It happened from time to time that these timestamps combined from two 16 bit values were jumping backwards.
-        rx_header.RxTimestamp = system_get_timestamp();
-        buf_store_rx_packet(channel, &rx_header, can_data_buf);
+        if (inst->host_attached)
+        {
+            rx_header.RxTimestamp = system_get_timestamp();
+            buf_store_rx_packet(channel, &rx_header, can_data_buf);
+        }
 
 #if CHANNEL_COUNT > 1
         if (inst->bridge_active)
@@ -478,7 +528,7 @@ void can_process(uint8_t channel, uint32_t tick_now)
 
     // Important: This function must be called from the main loop, not from can_open()
     // otherwise the debug message is sent to the host before the response to command Open ("O") has been set.
-    if (!inst->bitrate_printed_once && inst->is_open)
+    if (!inst->bitrate_printed_once && inst->host_attached)
     {
         inst->bitrate_printed_once = true;
         can_print_info(channel);
@@ -496,7 +546,7 @@ void can_process(uint8_t channel, uint32_t tick_now)
     // For the transceiver chip ADM3050E in the isolated CANable from MKS Makerbase the measured delay is 21 mtq = 131 ns.
     // The datasheet says maximum propagation delay TXD to RXD is 150 ns.
     // The ADM3050E supports up to 12 Mbit and works well even with 10 Mbit.
-    if (!inst->delay_printed_once && inst->tdc_offset > 0 && inst->cur_status.TDCvalue > inst->tdc_offset && inst->cur_status.TDCvalue < 127)
+    if (!inst->delay_printed_once && inst->host_attached && inst->tdc_offset > 0 && inst->cur_status.TDCvalue > inst->tdc_offset && inst->cur_status.TDCvalue < 127)
     {
         inst->delay_printed_once = true;
         uint32_t clock_MHz = system_get_can_clock() / 1000000; // 160 or 64
@@ -599,7 +649,7 @@ void can_timer_100ms()
     for (int C=0; C<CHANNEL_COUNT; C++)
     {
         can_class* inst = &can_inst[C];
-        if (!inst->is_open || inst->busload_interval == 0)
+        if (!inst->host_attached || inst->busload_interval == 0)
             continue;
 
         if (inst->busload_counter >= inst->busload_interval) // interval elapsed
@@ -633,12 +683,9 @@ void can_timer_100ms()
 // set_data = true  -> Set the data    bitrate configuration of the CAN peripheral
 // If all 4 nominal values are identical to the data values, CAN FD is enabled and packets up to 64 byte can be sent without BRS.
 // See "CiA - Recommendations for CAN Bit Timing.pdf" in subfolder "Documentation"
-eFeedback can_set_bit_timing(uint8_t channel, bool set_data, uint32_t BRP, uint32_t Seg1, uint32_t Seg2, uint32_t Sjw)
+// Validate bit timing parameters without mutating any channel state.
+eFeedback can_validate_bit_timing(bool set_data, uint32_t BRP, uint32_t Seg1, uint32_t Seg2, uint32_t Sjw)
 {
-    can_class* inst = &can_inst[channel];
-    if (inst->is_open)
-        return FBK_AdapterMustBeClosed; // cannot set bitrate while on bus
-
     if (set_data)
     {
         if (!IS_FDCAN_DATA_PRESCALER(BRP)  ||
@@ -656,18 +703,28 @@ eFeedback can_set_bit_timing(uint8_t channel, bool set_data, uint32_t BRP, uint3
                 return FBK_ParamOutOfRange;
     }
 
-    can_bitrate_cfg* bitrate = set_data ? &inst->bitrate_data : &inst->bitrate_nominal;
+    can_bitrate_cfg cfg = { .Brp = BRP, .Seg1 = Seg1, .Seg2 = Seg2, .Sjw = Sjw };
+    if (can_calc_baud(&cfg) > MAX_CAN_BAUDRATE * 1000000)
+        return FBK_ParamOutOfRange;
 
+    return FBK_Success;
+}
+
+eFeedback can_set_bit_timing(uint8_t channel, bool set_data, uint32_t BRP, uint32_t Seg1, uint32_t Seg2, uint32_t Sjw)
+{
+    can_class* inst = &can_inst[channel];
+    if (inst->host_attached)
+        return FBK_AdapterMustBeClosed; // cannot set bitrate while open by USB host
+
+    eFeedback fbk = can_validate_bit_timing(set_data, BRP, Seg1, Seg2, Sjw);
+    if (fbk != FBK_Success)
+        return fbk;
+
+    can_bitrate_cfg* bitrate = set_data ? &inst->bitrate_data : &inst->bitrate_nominal;
     bitrate->Brp  = BRP;
     bitrate->Seg1 = Seg1;
     bitrate->Seg2 = Seg2;
     bitrate->Sjw  = Sjw;
-
-    if (can_calc_baud(bitrate) > MAX_CAN_BAUDRATE * 1000000)
-    {
-        bitrate->Brp = 0; // make struct invalid (Brp is checked in can_open() and can_using_FD())
-        return FBK_ParamOutOfRange;
-    }
     return FBK_Success;
 }
 
@@ -763,9 +820,9 @@ eFeedback can_add_host_filter(uint8_t channel, bool extended, uint32_t filter, u
     if (filter > maximum || mask > maximum)
         return FBK_ParamOutOfRange;
 
-    if (inst->is_open)
+    if (inst->host_attached)
     {
-        // only one existing filter can be modified if the adapter is already open
+        // only one existing filter can be modified if the adapter is already open by host
         if (tot_filters != 1)
             return FBK_AdapterMustBeClosed;
 
@@ -790,7 +847,7 @@ eFeedback can_add_host_filter(uint8_t channel, bool extended, uint32_t filter, u
     if (extended) inst->ext_filter_count ++;
     else          inst->std_filter_count ++;
 
-    if (inst->is_open && !can_apply_host_filters(inst))
+    if (inst->host_attached && !can_apply_host_filters(inst))
         return FBK_ErrorFromHAL;
 
     return FBK_Success;
@@ -814,8 +871,8 @@ eFeedback can_clear_host_filters(uint8_t channel)
 {
     can_class* inst = &can_inst[channel];
 
-    if (inst->is_open)
-        return FBK_AdapterMustBeClosed; // cannot clear filters while on bus
+    if (inst->host_attached)
+        return FBK_AdapterMustBeClosed; // cannot clear filters while open by host
 
     inst->ext_filter_count = 0;
     inst->std_filter_count = 0;
@@ -849,6 +906,7 @@ eFeedback can_set_bridge_filter(uint8_t src_channel, uint8_t dest_channel, uint8
         if (filter_index == 0xFF)
         {
             inst->bridge_active = false;
+            inst->in_failsafe   = false;
             memset(&inst->bridge_filters, 0, sizeof(inst->bridge_filters));
             return FBK_Success;
         }
@@ -877,6 +935,7 @@ eFeedback can_set_bridge_filter(uint8_t src_channel, uint8_t dest_channel, uint8
 
     // The variable bridge_active is only for speed optimization if bridge mode is not used.
     inst->bridge_active = active;
+    inst->in_failsafe   = false;
     return FBK_Success;
 #else
     return FBK_UnsupportedFeature; // not a multi-channel adapter
@@ -935,7 +994,7 @@ void can_forward_bridge_packet(can_class* inst, FDCAN_RxHeaderTypeDef* rx_header
             tx_header.FDFormat      = FDCAN_CLASSIC_CAN;
             tx_header.BitRateSwitch = FDCAN_BRS_OFF;
         }
-        buf_store_tx_packet(C, &tx_header, rx_data);
+        buf_store_tx_packet(C, &tx_header, rx_data, false);
     }
 }
 #endif
@@ -997,23 +1056,55 @@ bool can_is_open(uint8_t channel)
     return can_inst[channel].is_open;
 }
 
+bool can_is_host_attached(uint8_t channel)
+{
+    return can_inst[channel].host_attached;
+}
+
+bool can_is_any_host_attached()
+{
+    for (int C=0; C<CHANNEL_COUNT; C++)
+    {
+        if (can_inst[C].host_attached)
+            return true;
+    }
+    return false;
+}
+
+bool can_is_in_failsafe(uint8_t channel)
+{
+    return can_inst[channel].in_failsafe;
+}
+
+void can_mark_failsafe(uint8_t channel, bool active)
+{
+    can_inst[channel].in_failsafe = active;
+}
+
 // > 128 errors have occurred
 bool can_is_passive(uint8_t channel)
 {
     return can_inst[channel].cur_status.ErrorPassive;
 }
 
-// true if data baudrate has been set, otherwise CAN classic
+// true if active hardware is running CAN FD
 bool can_using_FD(uint8_t channel)
 {
-    return can_inst[channel].bitrate_data.Brp > 0;
+    can_class* inst = &can_inst[channel];
+    return inst->is_open && inst->handle.Init.FrameFormat != FDCAN_FRAME_CLASSIC;
 }
 
-// true if data bitrate greater than nominal bitrate
+// true if active hardware is running CAN FD with BRS
 bool can_using_BRS(uint8_t channel)
 {
     can_class* inst = &can_inst[channel];
-    return can_calc_baud(&inst->bitrate_data) > can_calc_baud(&inst->bitrate_nominal);
+    return inst->is_open && inst->handle.Init.FrameFormat == FDCAN_FRAME_FD_BRS;
+}
+
+// true if a data bitrate is configured for the next can_open()
+bool can_has_data_bitrate(uint8_t channel)
+{
+    return can_inst[channel].bitrate_data.Brp > 0;
 }
 
 eFeedback can_is_tx_allowed(uint8_t channel)
@@ -1059,7 +1150,7 @@ uint32_t can_calc_bit_count_in_frame(can_class* inst, uint32_t DataLength,
                                                       uint32_t FDFormat,
                                                       uint32_t BitRateSwitch)
 {
-    if (inst->busload_interval == 0)
+    if (!inst->host_attached || inst->busload_interval == 0)
         return 0;
 
     // Bit number for each frame type with zero data length
