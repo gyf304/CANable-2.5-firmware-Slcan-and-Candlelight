@@ -22,6 +22,7 @@
 #define CANDLE_INTERFACE_STR_2_IDX  (USBD_IDX_NEXT_STR + 2) // "CAN FD Interface 2"
 #define CANDLE_INTERFACE_STR_3_IDX  (USBD_IDX_NEXT_STR + 3) // "CAN FD Interface 3"
 #define USBD_MS_OS_VENDOR_CODE      0x20                    // MS OS String: "MSFT100" + Vendor Code
+#define USBD_WEBUSB_VENDOR_CODE     0x42                    // bVendorCode in the WebUSB platform capability descriptor
 
 // calculate total size of Configuration descriptor
 #define USB_LEN_CANDLE_DESC         (USB_LEN_IF_DESC  + USB_LEN_EP_DESC * 2)
@@ -103,8 +104,8 @@ __ALIGN_BEGIN uint8_t USBD_DeviceDesc[] __ALIGN_END =
 {
     USB_LEN_DEV_DESC,                  // bLength = 18 byte
     USB_DESC_TYPE_DEVICE,              // bDescriptorType = Device Descriptor
-    0x00,                              // bcdUSB version
-    0x02,                              // bcdUSB version  = 2.0
+    0x10,                              // bcdUSB version
+    0x02,                              // bcdUSB version  = 2.1 (required for BOS / WebUSB)
     0x00,                              // bDeviceClass    = Class info in interface descriptors
     0x00,                              // bDeviceSubClass
     0x00,                              // bDeviceProtocol
@@ -261,6 +262,29 @@ __ALIGN_BEGIN uint8_t USBD_ConfigDescFS[] __ALIGN_END =
     0x00,                             // bInterval
 
 #endif
+};
+
+// Binary Device Object Store (BOS) descriptor with WebUSB platform capability
+__ALIGN_BEGIN uint8_t USBD_BosDesc[] __ALIGN_END =
+{
+    0x05,                             // bLength = 5 byte
+    USB_DESC_TYPE_BOS,                // bDescriptorType: BOS
+    0x1D, 0x00,                       // wTotalLength = 29 byte
+    0x01,                             // bNumDeviceCaps = 1
+
+    // ------ WebUSB Platform Capability Descriptor ------
+    // length = 24 byte:
+    0x18,                             // bLength = 24 byte
+    USB_DEVICE_CAPABITY_TYPE,         // bDescriptorType: Device Capability
+    0x05,                             // bDevCapabilityType: Platform
+    0x00,                             // bReserved
+    0x38, 0xB6, 0x08, 0x34,           // PlatformCapabilityUUID = {3408B638-09A9-47A0-8BFD-A0768815B665}
+    0xA9, 0x09, 0xA0, 0x47,
+    0x8B, 0xFD, 0xA0, 0x76,
+    0x88, 0x15, 0xB6, 0x65,
+    0x00, 0x01,                       // bcdVersion = 0x0100
+    USBD_WEBUSB_VENDOR_CODE,          // bVendorCode
+    0x00                              // iLandingPage = 0 (no landing page)
 };
 
 //  Microsoft Compatible ID Feature Descriptor

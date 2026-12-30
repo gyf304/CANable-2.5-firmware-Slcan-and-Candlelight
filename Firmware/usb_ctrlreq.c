@@ -21,6 +21,9 @@
 // global variables
 extern uint8_t             USBD_DeviceDesc[];
 extern uint8_t             USBD_ConfigDescFS[];
+#if defined(Candlelight)
+extern uint8_t             USBD_BosDesc[];
+#endif
 extern USBD_ClassTypeDef   USBD_ClassCallbacks;
 extern USBD_HandleTypeDef  USB_Handle;
 
@@ -352,9 +355,12 @@ static void USBD_GetDescriptor(USBD_SetupReqTypedef *req)
             break;
         */
 
+#if defined(Candlelight)
         case USB_DESC_TYPE_BOS:
-            // TODO: Implement if needed
+            pbuf = USBD_BosDesc;
+            len  = (uint16_t)(pbuf[2] | ((uint16_t)pbuf[3] << 8));
             break;
+#endif
 
         case USB_DESC_TYPE_STRING:
         {
