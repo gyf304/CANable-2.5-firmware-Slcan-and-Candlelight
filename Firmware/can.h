@@ -64,6 +64,13 @@ typedef struct
 
 typedef struct
 {
+    uint32_t filter;
+    uint32_t mask;
+    bool     extended;
+} host_filter;
+
+typedef struct
+{
     bool     enabled;   // active / inactive
     bool     block;     // block  / pass filter
     bool     extended;  // 11 bit / 29 bit ID
@@ -75,7 +82,7 @@ typedef struct
 typedef struct
 {
     FDCAN_HandleTypeDef         handle;
-    FDCAN_FilterTypeDef         host_filters[MAX_HOST_FILTERS];
+    host_filter                 host_filters[MAX_HOST_FILTERS];
     FDCAN_ProtocolStatusTypeDef cur_status; // current bus status
     can_bitrate_cfg             bitrate_nominal;
     can_bitrate_cfg             bitrate_data;
@@ -90,8 +97,7 @@ typedef struct
     eRecover recover_state;       // Bus Off recovery state
     uint32_t recover_due_time;    // the tick time when to start the recovery
 
-    uint32_t std_filter_count;    // standard host filters
-    uint32_t ext_filter_count;    // extended host filters
+    uint8_t volatile host_filter_count; // active software host filters
     uint32_t bit_count_total;     // for calculation of bus load, total count of all bits of all Rx messages converted to nominal baudrate
     uint32_t nom_bit_len_ns;      // for calculation of bus load, length of one nominal bit in ns (constant)
     uint8_t  old_busload_pct;     // for calculation of bus load, last reported percent value

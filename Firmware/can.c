@@ -34,7 +34,7 @@ can_class            can_inst[CHANNEL_COUNT] = {0};
 // ----- Private Methods
 void      can_reset(uint8_t channel);
 void      can_print_info(uint8_t channel);
-bool      can_apply_host_filters(can_class* inst);
+static bool can_match_host_filter(can_class* inst, FDCAN_RxHeaderTypeDef* rx_header);
 uint32_t  can_calc_bit_count_in_frame(can_class* inst, uint32_t DataLength, uint32_t FrameType, uint32_t IdType, uint32_t FDFormat, uint32_t BitRateSwitch);
 void      can_forward_bridge_packet(can_class* inst, FDCAN_RxHeaderTypeDef* rx_header, uint8_t* rx_data);
 void      can_recover_bus_off(uint8_t channel, uint32_t tick_now);
@@ -112,8 +112,7 @@ void can_reset(uint8_t channel)
 
     inst->bitrate_nominal.Brp = 0; // invalid = baudrate not set
     inst->bitrate_data   .Brp = 0;
-    inst->std_filter_count    = 0;
-    inst->ext_filter_count    = 0;
+    inst->host_filter_count   = 0;
     inst->busload_interval    = 0;
     inst->is_open             = false;
     inst->host_attached       = false;
@@ -134,8 +133,7 @@ void can_detach_host(uint8_t channel)
     inst->host_attached       = false;
     inst->bitrate_nominal.Brp = 0;
     inst->bitrate_data   .Brp = 0;
-    inst->std_filter_count    = 0;
-    inst->ext_filter_count    = 0;
+    inst->host_filter_count   = 0;
     inst->busload_interval    = 0;
     buf_clear_fifos(channel, false, true);
 }
@@ -165,9 +163,6 @@ static bool can_hw_config_matches(can_class* inst, uint32_t mode, FunctionalStat
                    init->DataTimeSeg1      != inst->bitrate_data.Seg1 ||
                    init->DataTimeSeg2      != inst->bitrate_data.Seg2 ||
                    init->DataSyncJumpWidth != inst->bitrate_data.Sjw))
-        return false;
-    if (init->StdFiltersNbr != 0 || init->ExtFiltersNbr != 0 ||
-        inst->std_filter_count != 0 || inst->ext_filter_count != 0)
         return false;
     return true;
 }
@@ -213,8 +208,7 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
             // Leave host-facing config clean so USB sees the channel as closed until opened by host
             inst->bitrate_nominal.Brp = 0;
             inst->bitrate_data   .Brp = 0;
-            inst->std_filter_count    = 0;
-            inst->ext_filter_count    = 0;
+            inst->host_filter_count   = 0;
             inst->busload_interval    = 0;
         }
         return FBK_Success;
@@ -266,8 +260,8 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
     init->TransmitPause         = DISABLE;
     init->ProtocolException     = ENABLE;
     init->TxFifoQueueMode       = FDCAN_TX_FIFO_OPERATION;
-    init->StdFiltersNbr         = inst->std_filter_count;
-    init->ExtFiltersNbr         = inst->ext_filter_count;
+    init->StdFiltersNbr         = 0;
+    init->ExtFiltersNbr         = 0;
 
     // set nominal bitrate
     init->NominalPrescaler      = inst->bitrate_nominal.Brp;
@@ -351,20 +345,11 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
         }
     }
 
-    // --------------------- Host Filters ---------------------
+    // --------------------- Global Filter ---------------------
 
-    // Store all user filters in can_filters into the processor's memory
-    if (!can_apply_host_filters(inst))
-        return FBK_ErrorFromHAL;
-
-    // the user can define up to 8 filters
-    bool has_filters = (inst->std_filter_count + inst->ext_filter_count) > 0;
-
-    // If no user filters are defined --> accept all packets in FIFO 0 where they are sent over USB to the host.
-    // Otherwise all packets that do not pass the user filters go to FIFO 1 where they only flash the Rx LED.
-    uint32_t non_matching = has_filters ? FDCAN_ACCEPT_IN_RX_FIFO1 : FDCAN_ACCEPT_IN_RX_FIFO0;
-
-    HAL_FDCAN_ConfigGlobalFilter(&inst->handle, non_matching, non_matching, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE);
+    // Accept all packets into Rx FIFO 0; host USB acceptance filters are evaluated in software
+    // so they can be modified live without stopping FDCAN or breaking hitless handover.
+    HAL_FDCAN_ConfigGlobalFilter(&inst->handle, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE);
 
     // ----------------------- Start ---------------------------
 
@@ -380,8 +365,7 @@ eFeedback can_open(uint8_t channel, uint32_t mode, bool attach_host)
         // Leave host-facing config clean so USB sees the channel as closed until opened by host
         inst->bitrate_nominal.Brp = 0;
         inst->bitrate_data   .Brp = 0;
-        inst->std_filter_count    = 0;
-        inst->ext_filter_count    = 0;
+        inst->host_filter_count   = 0;
         inst->busload_interval    = 0;
     }
     return FBK_Success;
@@ -503,26 +487,12 @@ void can_process(uint8_t channel, uint32_t tick_now)
         // The processor provides only a 16 bit timestamp and the upper 16 bit must be created in HAL_FDCAN_TimestampWraparoundCallback()
         // to get a 32 bit timestamp. This code has been removed in version 14.Sep.2026 because it did NOT work correctly.
         // It happened from time to time that these timestamps combined from two 16 bit values were jumping backwards.
-        if (inst->host_attached)
+        if (inst->host_attached && can_match_host_filter(inst, &rx_header))
         {
             rx_header.RxTimestamp = system_get_timestamp();
             buf_store_rx_packet(channel, &rx_header, can_data_buf);
         }
 
-#if CHANNEL_COUNT > 1
-        if (inst->bridge_active)
-            can_forward_bridge_packet(inst, &rx_header, can_data_buf);
-#endif
-        // for bus load calculation
-        inst->bit_count_total += can_calc_bit_count_in_frame(inst, rx_header.DataLength, rx_header.RxFrameType, rx_header.IdType, rx_header.FDFormat, rx_header.BitRateSwitch);
-
-        led_flash_RX(channel); // flash 15 ms
-    }
-
-    // Rx FIFO 1 receives all packets that have been rejected by the filters -> only flash the Rx LED
-    // Rx FIFO 0 and Rx FIFO 1 can store up to three packets each.
-    if (HAL_FDCAN_GetRxMessage(&inst->handle, FDCAN_RX_FIFO1, &rx_header, can_data_buf) == HAL_OK)
-    {
 #if CHANNEL_COUNT > 1
         if (inst->bridge_active)
             can_forward_bridge_packet(inst, &rx_header, can_data_buf);
@@ -547,13 +517,6 @@ void can_process(uint8_t channel, uint32_t tick_now)
     {
         error_assert(channel, APP_CanRxFail, false);
         __HAL_FDCAN_CLEAR_FLAG(&inst->handle, FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST);
-    }
-
-    // Rx FIFO 1 packet lost (CAN traffic is faster than the fimrware can process it)
-    if (__HAL_FDCAN_GET_FLAG(&inst->handle, FDCAN_FLAG_RX_FIFO1_MESSAGE_LOST))
-    {
-        error_assert(channel, APP_CanRxFail, false);
-        __HAL_FDCAN_CLEAR_FLAG(&inst->handle, FDCAN_FLAG_RX_FIFO1_MESSAGE_LOST);
     }
 
     // ------------------------- Refresh Bus Status -----------------------------
@@ -851,86 +814,65 @@ void can_print_info(uint8_t channel)
 
 // ------------------------------------- HOST FILTER -------------------------------------------
 
-// Set filters for Rx packets to be sent to the host over USB.
-// The G0 and G4 series allow up to 28 standard filters and up to 8 extended filters.
-// Nobody needs so many filters -> allow 8 user filters.
-// Rx FIFO 0 receives all packets that pass. They are sent to the host application over USB.
-// Rx FIFO 1 receives all packets that are rejected, they only flash the Rx LED.
-// Each FIFO can store 3 Rx packets before it is full.
-// ---------------------------------------------------------
-// While all industry CAN bus adapters allow to set filters after opening the adapter, the STM32 processor is very restricted.
-// The values inst->handle.Init.StdFiltersNbr and ExtFiltersNbr cannot be modified anymore after opening the adapter.
-// But HAL_FDCAN_ConfigFilter() can be called after opening the adapter.
-// So the only possible filter modification after opening the adapter is to modify ONE existing filter.
-// The filter type must be the same (11 bit or 29 bit).
+// Set software acceptance filters for Rx packets sent to the host over USB.
+// Can be added or cleared live while CAN is open without stopping FDCAN.
 eFeedback can_add_host_filter(uint8_t channel, bool extended, uint32_t filter, uint32_t mask)
 {
     can_class* inst = &can_inst[channel];
-
-    int tot_filters = inst->std_filter_count + inst->ext_filter_count;
-    if (tot_filters >= MAX_HOST_FILTERS)
-        return FBK_ParamOutOfRange;
 
     uint32_t maximum = extended ? 0x1FFFFFFF : 0x7FF;
     if (filter > maximum || mask > maximum)
         return FBK_ParamOutOfRange;
 
-    if (inst->host_attached)
+    system_disable_irq();
+    uint8_t idx = inst->host_filter_count;
+    if (idx >= MAX_HOST_FILTERS)
     {
-        // only one existing filter can be modified if the adapter is already open by host
-        if (tot_filters != 1)
-            return FBK_AdapterMustBeClosed;
-
-        // the filter to be modified must be from the same type
-        if (extended != (inst->ext_filter_count == 1))
-            return FBK_AdapterMustBeClosed;
-
-        // modify the one and only filter at index 0
-        inst->ext_filter_count = 0;
-        inst->std_filter_count = 0;
-        tot_filters = 0;
+        system_enable_irq();
+        return FBK_ParamOutOfRange;
     }
-
-    FDCAN_FilterTypeDef* last_filter = &inst->host_filters[tot_filters];
-    last_filter->IdType       = extended ? FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID;
-    last_filter->FilterIndex  = extended ? inst->ext_filter_count : inst->std_filter_count;
-    last_filter->FilterType   = FDCAN_FILTER_MASK;
-    last_filter->FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-    last_filter->FilterID1    = filter;
-    last_filter->FilterID2    = mask;
-
-    if (extended) inst->ext_filter_count ++;
-    else          inst->std_filter_count ++;
-
-    if (inst->host_attached && !can_apply_host_filters(inst))
-        return FBK_ErrorFromHAL;
-
+    inst->host_filters[idx].filter   = filter & mask;
+    inst->host_filters[idx].mask     = mask;
+    inst->host_filters[idx].extended = extended;
+    inst->host_filter_count          = idx + 1;
+    system_enable_irq();
     return FBK_Success;
 }
 
-// Store all user filters in can_filters into the processor's memory
-bool can_apply_host_filters(can_class* inst)
+// Check if an Rx packet passes the software host filters (passes all if none configured)
+static bool can_match_host_filter(can_class* inst, FDCAN_RxHeaderTypeDef* rx_header)
 {
-    // the user can define up to 8 filters
-    int tot_filters = inst->std_filter_count + inst->ext_filter_count;
-    for (int i=0; i<tot_filters; i++)
+    if (inst->host_filter_count == 0)
+        return true;
+
+    bool extended = (rx_header->IdType == FDCAN_EXTENDED_ID);
+    bool matched  = false;
+    system_disable_irq();
+    uint8_t count = inst->host_filter_count;
+    if (count == 0)
     {
-        if (HAL_FDCAN_ConfigFilter(&inst->handle, &inst->host_filters[i]) != HAL_OK)
-            return false; // error detail in inst->handle.ErrorCode
+        matched = true;
     }
-    return true;
+    else
+    {
+        for (uint8_t i = 0; i < count; i++)
+        {
+            host_filter* f = &inst->host_filters[i];
+            if (f->extended == extended && (rx_header->Identifier & f->mask) == f->filter)
+            {
+                matched = true;
+                break;
+            }
+        }
+    }
+    system_enable_irq();
+    return matched;
 }
 
-// clear all host filters (adapter must be open)
+// Remove all host filters (can be called live while CAN is open)
 eFeedback can_clear_host_filters(uint8_t channel)
 {
-    can_class* inst = &can_inst[channel];
-
-    if (inst->host_attached)
-        return FBK_AdapterMustBeClosed; // cannot clear filters while open by host
-
-    inst->ext_filter_count = 0;
-    inst->std_filter_count = 0;
+    can_inst[channel].host_filter_count = 0;
     return FBK_Success;
 }
 
